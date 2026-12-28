@@ -4,14 +4,14 @@ on:
   workflow_dispatch:
     inputs:
       ipa_url:
-        description: YouTube IPA URL (iOS 16 base, 21.33.6)
+        description: YouTube IPA URL (decrypted base)
         required: true
-        default: "https://www.dropbox.com/scl/fi/1m7rq3lpkg3mfsone2299/com.google.ios.youtube-21.33.6-eeveedecrypter.ipa?rlkey=b2nsvre89881puprynwkfau8q&st=4fkh7ry8&dl=1"
+        default: "https://files.catbox.moe/zg5b0j.ipa"
         type: string
       ipa_url_ios17:
-        description: Second YouTube IPA URL (iOS 17+ base, 21.51.1). Leave empty to build one IPA.
+        description: Optional second YouTube IPA URL. Leave empty to build one IPA.
         required: false
-        default: "https://www.dropbox.com/scl/fi/8l336k7kd33agdblg9nzf/com.google.ios.youtube-21.51.1-eeveedecrypter.ipa?rlkey=283x31j2ti6uf3c9th9l3u018&st=a6omdb67&dl=1"
+        default: ""
         type: string
 
 permissions:
@@ -36,7 +36,7 @@ jobs:
           import json
           import os
 
-          targets = [{"label": "ios16", "url": os.environ["IPA_URL"]}]
+          targets = [{"label": "ios16", "url": os.environ["IPA_URL"].strip()}]
           second = os.environ.get("IPA_URL_IOS17", "").strip()
           if second:
               targets.append({"label": "ios17", "url": second})
@@ -78,16 +78,23 @@ jobs:
           fi
           file_type=$(file --mime-type -b YouTube.ipa)
           if [[ "$file_type" != "application/x-ios-app" && "$file_type" != "application/zip" ]]; then
+            echo "Unexpected file type: $file_type"
             exit 1
           fi
 
       - name: Inject
         id: inject
         run: |
-          mkdir deb-root
+          mkdir -p deb-root
           dpkg-deb -x packages/*.deb deb-root
           export LDID="$(brew --prefix)/bin/ldid"
-          tweak_version="$(awk '/^Version:/ {print $2}' control)"
+          if [ -f control ]; then
+            tweak_version="$(awk '/^Version:/ {print $2}' control)"
+          elif [ -f deb-root/DEBIAN/control ]; then
+            tweak_version="$(awk '/^Version:/ {print $2}' deb-root/DEBIAN/control)"
+          else
+            tweak_version="unknown"
+          fi
           youtube_version="$(python3 - <<'PY'
           import plistlib
           import zipfile
@@ -103,7 +110,6 @@ jobs:
           else
             output="YTKACE_${tweak_version}_YouTube_${youtube_version}.ipa"
           fi
-          # Open in YTKACE Safari extension, off until turned on in Settings.
           bash Scripts/build-safari-extension.sh safari-extension iphoneos
           SAFARI_EXTENSION_APPEX=safari-extension/OpenInYTKACE.appex \
             bash Scripts/sideload-repack.sh YouTube.ipa deb-root/var/jb/Library/MobileSubstrate/DynamicLibraries/YTKACE.dylib "$output"
