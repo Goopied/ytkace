@@ -6,17 +6,29 @@ workflows:
     environment:
       vars:
         IPA_URL: "https://files.catbox.moe/zg5b0j.ipa"
+        THEOS: "$CM_BUILD_DIR/.theos"
+        CI: "true"
     scripts:
-      - name: Install tools
+      - name: Run unit tests
+        script: |
+          python3 -m unittest discover -s Tests -v
+      - name: Install tools and Theos
         script: |
           brew install ldid dpkg
-      - name: Build tweak deb (if needed)
-        script: |
-          # Download the latest YTKACE-deb-rootless or build it if the repo uses Theos
-          if [ -f "control" ]; then
-            echo "Found control file:"
-            awk '/^Version:/ {print $2}' control
+          if [ ! -d "$THEOS" ]; then
+            bash -c "$(curl -fsSL https://raw.githubusercontent.com/roothide/theos/master/bin/install-theos)"
           fi
+      - name: Build rootless deb
+        script: |
+          make clean
+          make package FINALPACKAGE=1 \
+            THEOS_PACKAGE_SCHEME=rootless \
+            DISABLE_ROOTLESS_COMPAT_WARNING=1
+          mkdir -p packages artifacts
+          deb="$(ls packages/*.deb | head -n 1)"
+          version="$(awk '/^Version:/ {print $2}' control)"
+          cp "$deb" "artifacts/com.itzzace.ytkace_${version}_rootless.deb"
+          cp "$deb" "packages/"
       - name: Download decrypted YouTube IPA
         script: |
           curl --fail --location "$IPA_URL" --output YouTube.ipa
@@ -29,16 +41,7 @@ workflows:
       - name: Inject and package IPA
         script: |
           mkdir -p deb-root
-          # If your repo already has a built .deb or downloads one, unpack it here:
-          if ls packages/*.deb 1> /dev/null 2>&1; then
-            dpkg-deb -x packages/*.deb deb-root
-          elif ls *.deb 1> /dev/null 2>&1; then
-            dpkg-deb -x *.deb deb-root
-          else
-            echo "No .deb file found in packages/ or repo root. Ensure the build step produces YTKACE .deb first."
-            exit 1
-          fi
-
+          dpkg-deb -x packages/*.deb deb-root
           export LDID="$(brew --prefix)/bin/ldid"
           if [ -f control ]; then
             tweak_version="$(awk '/^Version:/ {print $2}' control)"
@@ -47,7 +50,6 @@ workflows:
           else
             tweak_version="unknown"
           fi
-
           youtube_version="$(python3 - <<'PY'
           import plistlib
           import zipfile
@@ -58,7 +60,6 @@ workflows:
               print(plistlib.loads(archive.read(info))['CFBundleShortVersionString'])
           PY
           )"
-
           output="YTKACE_${tweak_version}_YouTube_iOS15_${youtube_version}.ipa"
           bash Scripts/build-safari-extension.sh safari-extension iphoneos
           SAFARI_EXTENSION_APPEX=safari-extension/OpenInYTKACE.appex \
@@ -67,3 +68,4 @@ workflows:
           unzip -l "$output" | grep -q 'PlugIns/OpenInYTKACE.appex/OpenInYTKACE$'
     artifacts:
       - "*.ipa"
+      - "artifacts/*.deb"
