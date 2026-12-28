@@ -1,0 +1,69 @@
+workflows:
+  ytkace-ipa:
+    name: Build YTKACE IPA
+    max_build_duration: 60
+    instance_type: mac_mini_m2
+    environment:
+      vars:
+        IPA_URL: "https://files.catbox.moe/zg5b0j.ipa"
+    scripts:
+      - name: Install tools
+        script: |
+          brew install ldid dpkg
+      - name: Build tweak deb (if needed)
+        script: |
+          # Download the latest YTKACE-deb-rootless or build it if the repo uses Theos
+          if [ -f "control" ]; then
+            echo "Found control file:"
+            awk '/^Version:/ {print $2}' control
+          fi
+      - name: Download decrypted YouTube IPA
+        script: |
+          curl --fail --location "$IPA_URL" --output YouTube.ipa
+          file_type=$(file --mime-type -b YouTube.ipa)
+          echo "Detected file type: $file_type"
+          if [[ "$file_type" != "application/x-ios-app" && "$file_type" != "application/zip" ]]; then
+            echo "Unexpected file type: $file_type"
+            exit 1
+          fi
+      - name: Inject and package IPA
+        script: |
+          mkdir -p deb-root
+          # If your repo already has a built .deb or downloads one, unpack it here:
+          if ls packages/*.deb 1> /dev/null 2>&1; then
+            dpkg-deb -x packages/*.deb deb-root
+          elif ls *.deb 1> /dev/null 2>&1; then
+            dpkg-deb -x *.deb deb-root
+          else
+            echo "No .deb file found in packages/ or repo root. Ensure the build step produces YTKACE .deb first."
+            exit 1
+          fi
+
+          export LDID="$(brew --prefix)/bin/ldid"
+          if [ -f control ]; then
+            tweak_version="$(awk '/^Version:/ {print $2}' control)"
+          elif [ -f deb-root/DEBIAN/control ]; then
+            tweak_version="$(awk '/^Version:/ {print $2}' deb-root/DEBIAN/control)"
+          else
+            tweak_version="unknown"
+          fi
+
+          youtube_version="$(python3 - <<'PY'
+          import plistlib
+          import zipfile
+
+          with zipfile.ZipFile('YouTube.ipa') as archive:
+              info = next(name for name in archive.namelist()
+                          if name.startswith('Payload/') and name.endswith('.app/Info.plist'))
+              print(plistlib.loads(archive.read(info))['CFBundleShortVersionString'])
+          PY
+          )"
+
+          output="YTKACE_${tweak_version}_YouTube_iOS15_${youtube_version}.ipa"
+          bash Scripts/build-safari-extension.sh safari-extension iphoneos
+          SAFARI_EXTENSION_APPEX=safari-extension/OpenInYTKACE.appex \
+            bash Scripts/sideload-repack.sh YouTube.ipa deb-root/var/jb/Library/MobileSubstrate/DynamicLibraries/YTKACE.dylib "$output"
+          bash Tools/verify-artifacts.sh deb-root/var/jb/Library/MobileSubstrate/DynamicLibraries/YTKACE.dylib "$output"
+          unzip -l "$output" | grep -q 'PlugIns/OpenInYTKACE.appex/OpenInYTKACE$'
+    artifacts:
+      - "*.ipa"
